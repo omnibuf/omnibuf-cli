@@ -2,4 +2,4 @@
 go = "1.27.5"
 golangci-lint = "2.16.0"
 just = "1.59.0"
-protobuf = "37.0"
+protobuf = "37.1"
