@@ -600,7 +600,7 @@ func loadFileDescriptorSet(path string, maxBytes int64) (*descriptorpb.FileDescr
 	}
 
 	trimmed := bytes.TrimSpace(raw)
-	isJSON := strings.HasSuffix(lower, ".json") || (len(trimmed) > 0 && trimmed[0] == '{')
+	isJSON := strings.HasSuffix(lower, ".json") || (len(trimmed) > 0 && trimmed[0] == '{' && json.Valid(trimmed))
 
 	fds := &descriptorpb.FileDescriptorSet{}
 	if isJSON {

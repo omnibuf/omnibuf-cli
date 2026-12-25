@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/omnibuf/omnibuf-go"
 	obwire "github.com/omnibuf/omnibuf-go/wire"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -527,6 +529,218 @@ export message Item {
 	})
 }
 
+func TestCLIEditions_ClosedEnumsAndNonZeroDefaults(t *testing.T) {
+	editions := []struct {
+		year      string
+		extra     string
+		visPrefix string
+	}{
+		{year: "2023"},
+		{year: "2024"},
+		{
+			year:      "2026",
+			extra:     "option features.default_symbol_visibility = STRICT;\n",
+			visPrefix: "export ",
+		},
+	}
+
+	for _, ed := range editions {
+		t.Run("edition_"+ed.year, func(t *testing.T) {
+			pkg := "cli.closeddef" + ed.year
+			src := `edition = "` + ed.year + `";
+package ` + pkg + `;
+` + ed.extra + `
+` + ed.visPrefix + `enum ClosedColor {
+  option features.enum_type = CLOSED;
+  CLOSED_COLOR_RED = 1;
+  CLOSED_COLOR_BLUE = 2;
+}
+
+` + ed.visPrefix + `enum ClosedMapEnum {
+  option features.enum_type = CLOSED;
+  CLOSED_MAP_ENUM_UNSPECIFIED = 0;
+  CLOSED_MAP_ENUM_PRIMARY = 1;
+}
+
+` + ed.visPrefix + `enum OpenMode {
+  OPEN_MODE_UNSPECIFIED = 0;
+  OPEN_MODE_FAST = 7;
+}
+
+` + ed.visPrefix + `message Config {
+  int32 timeout_ms = 1 [default = 5000];
+  int64 offset = 2 [default = -42];
+  uint32 retries = 3 [default = 3];
+  bool enabled = 4 [default = true];
+  float neg_zero_f32 = 5 [default = -0.0];
+  double neg_zero_f64 = 6 [default = -0.0];
+  double pos_inf = 7 [default = inf];
+  double neg_inf = 8 [default = -inf];
+  double nan_val = 9 [default = nan];
+  string host = 10 [default = "localhost\n\"世界\""];
+  bytes magic = 11 [default = "\x00\xff\xfe"];
+  ClosedColor color = 12;
+  ClosedColor explicit_color = 13 [default = CLOSED_COLOR_BLUE];
+  OpenMode mode = 14 [default = OPEN_MODE_FAST];
+  repeated ClosedColor palette = 15;
+  map<string, ClosedMapEnum> labels = 16;
+}
+`
+			schemas := compileProtoSchemaSet(t, map[string]string{"cfg.proto": src}, []string{"cfg.proto"}, false)
+			files, err := protodesc.NewFiles(schemas.fds)
+			if err != nil {
+				t.Fatalf("protodesc.NewFiles: %v", err)
+			}
+			fullType := pkg + ".Config"
+			desc, err := files.FindDescriptorByName(protoreflect.FullName(fullType))
+			if err != nil {
+				t.Fatalf("FindDescriptorByName(%s): %v", fullType, err)
+			}
+			md := desc.(protoreflect.MessageDescriptor)
+
+			formats := []struct {
+				name string
+				path string
+			}{
+				{name: "pb", path: schemas.pbPath},
+				{name: "pb.gz", path: schemas.pbGzPath},
+				{name: "json", path: schemas.jsonPath},
+			}
+
+			for _, fmtCase := range formats {
+				t.Run(fmtCase.name, func(t *testing.T) {
+					// 1. Empty JSON encodes to 0 bytes and resolves declared defaults on dynamicpb.
+					var emptyWire, emptyDec, stderr bytes.Buffer
+					if err := run([]string{"encode", "-s", fmtCase.path, "-t", fullType}, strings.NewReader("{}"), &emptyWire, &stderr); err != nil {
+						t.Fatalf("encode empty failed: %v (stderr: %s)", err, stderr.String())
+					}
+					if len(emptyWire.Bytes()) != 0 {
+						t.Fatalf("empty message encoded to %d bytes, want 0", len(emptyWire.Bytes()))
+					}
+					if err := run([]string{"decode", "-s", fmtCase.path, "-t", "Config"}, bytes.NewReader(emptyWire.Bytes()), &emptyDec, &stderr); err != nil {
+						t.Fatalf("decode empty failed: %v (stderr: %s)", err, stderr.String())
+					}
+					if strings.TrimSpace(emptyDec.String()) != "{}" {
+						t.Fatalf("empty message decoded to %q, want \"{}\"", strings.TrimSpace(emptyDec.String()))
+					}
+
+					defMsg := dynamicpb.NewMessage(md)
+					if err := omnibuf.Unmarshal(emptyWire.Bytes(), defMsg); err != nil {
+						t.Fatalf("omnibuf.Unmarshal empty: %v", err)
+					}
+					if got := defMsg.Get(md.Fields().ByName("timeout_ms")).Int(); got != 5000 {
+						t.Fatalf("timeout_ms default = %d, want 5000", got)
+					}
+					if got := math.Float32bits(float32(defMsg.Get(md.Fields().ByName("neg_zero_f32")).Float())); got != math.Float32bits(float32(math.Copysign(0, -1))) {
+						t.Fatalf("neg_zero_f32 default bits = %#x, want -0.0", got)
+					}
+					if got := math.Float64bits(defMsg.Get(md.Fields().ByName("neg_zero_f64")).Float()); got != math.Float64bits(math.Copysign(0, -1)) {
+						t.Fatalf("neg_zero_f64 default bits = %#x, want -0.0", got)
+					}
+					if !math.IsInf(defMsg.Get(md.Fields().ByName("pos_inf")).Float(), 1) {
+						t.Fatalf("pos_inf default want +Inf")
+					}
+					if !math.IsInf(defMsg.Get(md.Fields().ByName("neg_inf")).Float(), -1) {
+						t.Fatalf("neg_inf default want -Inf")
+					}
+					if !math.IsNaN(defMsg.Get(md.Fields().ByName("nan_val")).Float()) {
+						t.Fatalf("nan_val default want NaN")
+					}
+					if got := defMsg.Get(md.Fields().ByName("host")).String(); got != "localhost\n\"世界\"" {
+						t.Fatalf("host default = %q", got)
+					}
+					if got := defMsg.Get(md.Fields().ByName("magic")).Bytes(); !bytes.Equal(got, []byte{0x00, 0xff, 0xfe}) {
+						t.Fatalf("magic default = %x", got)
+					}
+					if got := defMsg.Get(md.Fields().ByName("color")).Enum(); got != 1 {
+						t.Fatalf("color default = %d, want 1 (CLOSED_COLOR_RED)", got)
+					}
+					if got := defMsg.Get(md.Fields().ByName("explicit_color")).Enum(); got != 2 {
+						t.Fatalf("explicit_color default = %d, want 2 (CLOSED_COLOR_BLUE)", got)
+					}
+					if got := defMsg.Get(md.Fields().ByName("mode")).Enum(); got != 7 {
+						t.Fatalf("mode default = %d, want 7 (OPEN_MODE_FAST)", got)
+					}
+
+					// 2. Populated JSON with default-equal values, explicit zeros, non-finite floats, and unknown closed enum numbers.
+					inputJSON := `{
+  "timeout_ms": 5000,
+  "offset": 0,
+  "retries": 0,
+  "enabled": false,
+  "neg_zero_f32": 0,
+  "neg_zero_f64": 0,
+  "pos_inf": "Infinity",
+  "neg_inf": "-Infinity",
+  "nan_val": "NaN",
+  "host": "localhost\n\"世界\"",
+  "magic": "AP/+",
+  "color": 99,
+  "explicit_color": -5,
+  "mode": "OPEN_MODE_FAST",
+  "palette": ["CLOSED_COLOR_RED", "CLOSED_COLOR_BLUE", 42],
+  "labels": {"primary": "CLOSED_MAP_ENUM_PRIMARY", "future": 77}
+}`
+					var wireOut, decOut, blindOut bytes.Buffer
+					if err := run([]string{"encode", "--deterministic", "--field0", "-s", fmtCase.path, "-t", fullType}, strings.NewReader(inputJSON), &wireOut, &stderr); err != nil {
+						t.Fatalf("encode populated failed: %v (stderr: %s)", err, stderr.String())
+					}
+					// Verify CLOSED enums encode as WireSint on the wire.
+					if _, wt, ok := obwire.LocateField(wireOut.Bytes(), 12); !ok || wt != obwire.WireSint {
+						t.Fatalf("color field wire type = (%v, %v), want (WireSint, true)", wt, ok)
+					}
+					if _, wt, ok := obwire.LocateField(wireOut.Bytes(), 13); !ok || wt != obwire.WireSint {
+						t.Fatalf("explicit_color field wire type = (%v, %v), want (WireSint, true)", wt, ok)
+					}
+
+					if err := run([]string{"decode", "-s", fmtCase.path, "-t", fullType}, bytes.NewReader(wireOut.Bytes()), &decOut, &stderr); err != nil {
+						t.Fatalf("decode populated failed: %v (stderr: %s)", err, stderr.String())
+					}
+					var decoded map[string]any
+					if err := json.Unmarshal(decOut.Bytes(), &decoded); err != nil {
+						t.Fatalf("json.Unmarshal decoded output: %v\n%s", err, decOut.String())
+					}
+					if decoded["timeout_ms"] != float64(5000) || decoded["enabled"] != false {
+						t.Fatalf("unexpected decoded scalar defaults: %v", decoded)
+					}
+					if decoded["pos_inf"] != "Infinity" || decoded["neg_inf"] != "-Infinity" || decoded["nan_val"] != "NaN" {
+						t.Fatalf("unexpected non-finite floats: %v", decoded)
+					}
+					if decoded["host"] != "localhost\n\"世界\"" || decoded["magic"] != "AP/+" {
+						t.Fatalf("unexpected escaped string/bytes: %v", decoded)
+					}
+					if decoded["color"] != float64(99) || decoded["explicit_color"] != float64(-5) {
+						t.Fatalf("unknown closed enum numbers not preserved: color=%#v explicit_color=%#v", decoded["color"], decoded["explicit_color"])
+					}
+					if decoded["mode"] != "OPEN_MODE_FAST" {
+						t.Fatalf("mode = %#v, want OPEN_MODE_FAST", decoded["mode"])
+					}
+					palette, ok := decoded["palette"].([]any)
+					if !ok || len(palette) != 3 || palette[0] != "CLOSED_COLOR_RED" || palette[1] != "CLOSED_COLOR_BLUE" || palette[2] != float64(42) {
+						t.Fatalf("unexpected palette: %#v", decoded["palette"])
+					}
+					labels, ok := decoded["labels"].(map[string]any)
+					if !ok || labels["primary"] != "CLOSED_MAP_ENUM_PRIMARY" || labels["future"] != float64(77) {
+						t.Fatalf("unexpected labels: %#v", decoded["labels"])
+					}
+
+					// Blind decode also preserves Field #0 names and unknown closed enum numeric values.
+					if err := run([]string{"decode"}, bytes.NewReader(wireOut.Bytes()), &blindOut, &stderr); err != nil {
+						t.Fatalf("blind decode failed: %v (stderr: %s)", err, stderr.String())
+					}
+					var blind map[string]any
+					if err := json.Unmarshal(blindOut.Bytes(), &blind); err != nil {
+						t.Fatalf("json.Unmarshal blind: %v\n%s", err, blindOut.String())
+					}
+					if blind["color"] != float64(99) || blind["explicit_color"] != float64(-5) {
+						t.Fatalf("blind decode closed enum values = (%#v, %#v), want (99, -5)", blind["color"], blind["explicit_color"])
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestCLIEditions_UnsupportedFeatureErrors(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -535,22 +749,6 @@ func TestCLIEditions_UnsupportedFeatureErrors(t *testing.T) {
 		inputJSON   string
 		wantContain string
 	}{
-		{
-			name: "closed_enum",
-			protoSrc: `edition = "2023";
-package rej.cli.closed;
-enum ClosedE {
-  option features.enum_type = CLOSED;
-  CLOSED_E_UNSPECIFIED = 0;
-}
-message M {
-  ClosedE e = 1;
-}
-`,
-			msgType:     "rej.cli.closed.M",
-			inputJSON:   `{"e": "CLOSED_E_UNSPECIFIED"}`,
-			wantContain: "CLOSED enums",
-		},
 		{
 			name: "legacy_required",
 			protoSrc: `edition = "2024";
@@ -576,16 +774,41 @@ export message M {
 			wantContain: "utf8_validation = NONE",
 		},
 		{
-			name: "nonzero_default",
+			name: "utf8_validation_none_map",
 			protoSrc: `edition = "2026";
-package rej.cli.def;
+package rej.cli.utf8map;
 export message M {
-  int32 x = 1 [default = 7];
+  map<string, int32> m = 1 [features.utf8_validation = NONE];
 }
 `,
-			msgType:     "rej.cli.def.M",
-			inputJSON:   `{"x": 7}`,
-			wantContain: "non-zero default",
+			msgType:     "rej.cli.utf8map.M",
+			inputJSON:   `{"m": {"k": 1}}`,
+			wantContain: "utf8_validation = NONE",
+		},
+		{
+			name: "message_extension_range",
+			protoSrc: `edition = "2023";
+package rej.cli.extrange;
+message M {
+  int32 x = 1;
+  extensions 100 to 199;
+}
+`,
+			msgType:     "rej.cli.extrange.M",
+			inputJSON:   `{"x": 1}`,
+			wantContain: "extensions are not supported",
+		},
+		{
+			name: "file_non_option_extension",
+			protoSrc: `edition = "2024";
+package rej.cli.ext;
+message Target { extensions 100 to 199; }
+extend Target { int32 ext_field = 100; }
+message M { int32 x = 1; }
+`,
+			msgType:     "rej.cli.ext.M",
+			inputJSON:   `{"x": 1}`,
+			wantContain: "extensions are not supported",
 		},
 	}
 
