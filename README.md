@@ -9,17 +9,27 @@ Command-line tool (`omnibuf`) for inspecting, querying, encoding, and decoding [
 
 ## Install
 
+Homebrew (macOS & Linux):
+
 ```bash
-# Homebrew (macOS & Linux)
 brew install omnibuf/tap/omnibuf
+```
 
-# Shell script (macOS & Linux)
+Shell script (macOS & Linux):
+
+```bash
 curl -fsSL https://omnibuf.com/install.sh | sh
+```
 
-# mise (macOS, Linux & Windows)
+mise (macOS, Linux & Windows):
+
+```bash
 mise use -g github:omnibuf/omnibuf-cli
+```
 
-# Go toolchain
+Go toolchain:
+
+```bash
 go install github.com/omnibuf/omnibuf-cli/cmd/omnibuf@latest
 ```
 
