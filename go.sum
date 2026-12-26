@@ -8,5 +8,7 @@ github.com/omnibuf/omnibuf-go v0.2.16 h1:6SwBKTFwHWe7LPEB5QIt/oqfFA4t7o83c/DOKOb
 github.com/omnibuf/omnibuf-go v0.2.16/go.mod h1:wrcpM54pcS4exzDj7xo7aa/ivD2GrFzmXV63FwMETNI=
 github.com/omnibuf/omnibuf-go/omnibufproto v0.2.16 h1:IyRUFnLS1vuxSU4rLS1gSGfAFYZZzHMQrPx44h3Rua0=
 github.com/omnibuf/omnibuf-go/omnibufproto v0.2.16/go.mod h1:WwH6Mb+7UT7NGyA0nuen0kJhS9z2nbF2a32Bnv2Gjhs=
+github.com/omnibuf/omnibuf-go/omnibufproto v0.2.17 h1:fyG/bKqmNzOPl/YhsYyq4hkZRP/6jDUfQy0Q1X80rHc=
+github.com/omnibuf/omnibuf-go/omnibufproto v0.2.17/go.mod h1:WwH6Mb+7UT7NGyA0nuen0kJhS9z2nbF2a32Bnv2Gjhs=
 google.golang.org/protobuf v1.37.0-rc.1 h1:RQUh2I7V8DjoPJlj2K1BXNUKIOpK2ZdPRfG0HK766Yg=
 google.golang.org/protobuf v1.37.0-rc.1/go.mod h1:X7eSFOSeyjM8zqq7vd+xpgLluojDTuH3nwq1zr6OCKg=
